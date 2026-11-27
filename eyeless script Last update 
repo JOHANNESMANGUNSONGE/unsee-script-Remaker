@@ -1,0 +1,1444 @@
+--═══════════════════════════════════════════════════════════════════════
+--  SPECTRE v3.1 "OMNI" — SAFE MODULE PATCH (FIXED)
+--  Struktur dan modul asli dipertahankan; error, state & akses diperbaiki.
+--═══════════════════════════════════════════════════════════════════════
+
+if type(getgenv) == "function" then
+    local g = getgenv()
+    if type(g.SPECTRE_CLEANUP) == "function" then
+        pcall(g.SPECTRE_CLEANUP)
+    end
+end
+
+local Connections = {}
+local function trackConn(conn)
+    if conn then
+        table.insert(Connections, conn)
+    end
+    return conn
+end
+
+local Players          = game:GetService("Players")
+local Workspace        = game:GetService("Workspace")
+local UIS              = game:GetService("UserInputService")
+local TweenService     = game:GetService("TweenService")
+local LP               = Players.LocalPlayer
+
+--══════════════ LOG (dibuat pertama, tanpa dependensi) ══════════════
+local Log = {}
+do
+    local enabled = true
+    local history = {}
+    function Log.info(t, f, ...)
+        if not enabled then return end
+        local ok, m = pcall(string.format, f, ...)
+        local line = "["..t.."] "..(ok and m or tostring(f))
+        table.insert(history, line)
+        if #history > 150 then table.remove(history, 1) end
+        print("[SPECTRE] "..line)
+    end
+    function Log.warn(t, f, ...)
+        local ok, m = pcall(string.format, f, ...)
+        warn("[SPECTRE] ["..t.."] "..(ok and m or tostring(f)))
+    end
+    function Log.error(t, f, ...)
+        local ok, m = pcall(string.format, f, ...)
+        warn("[SPECTRE-ERR] ["..t.."] "..(ok and m or tostring(f)))
+    end
+end
+
+--══════════════ RESOLVE GUI PARENT (multi-fallback) ══════════════
+local function resolveGuiParent()
+    if type(gethui) == "function" then
+        local ok, hui = pcall(gethui)
+        if ok and hui then return hui, "gethui" end
+    end
+    local ok, cg = pcall(function() return game:GetService("CoreGui") end)
+    if ok and cg then return cg, "CoreGui" end
+    local pg = LP:FindFirstChildOfClass("PlayerGui")
+    if pg then return pg, "PlayerGui" end
+    return LP:WaitForChild("PlayerGui", 5), "PlayerGui(wait)"
+end
+
+local guiParent, guiParentName = resolveGuiParent()
+if not guiParent then
+    warn("[SPECTRE] FATAL: no GUI parent available")
+    return
+end
+Log.info("Boot", "gui parent = %s", guiParentName)
+
+--══════════════ CONFIG ══════════════
+local CFG = {
+    hitboxSize = 10, hitboxColor = Color3.fromRGB(255, 70, 70),
+    scanRadius = 35, scanInterval = 0.05, minSpeed = 15, maxPredict = 0.9,
+    dodgeThreshold = 0.40, monitorThreshold = 0.25,
+    baseCooldown = 0.25, baseDistance = 12, baseDuration = 0.10,
+    cooldownJitter = 0.20, distanceJitter = 0.15,
+    hesitateChance = 0.08, hesitateDelay = 0.05,
+    dodgeStyle = "PERPENDICULAR",
+    queryBoxSize = 8, queryColor = Color3.fromRGB(100, 200, 255), queryVisible = false,
+    showThreats = true, showFOV = false, fovColor = Color3.fromRGB(180, 100, 255),
+    keyHitbox = Enum.KeyCode.RightShift, keyDodge = Enum.KeyCode.Q,
+    keyShield = Enum.KeyCode.E, keyMinimize = Enum.KeyCode.H,
+}
+
+--══════════════ GUI SHELL (dibuat PALING AWAL) ══════════════
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "SPECTRE_UI"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.DisplayOrder = 999
+screenGui.Enabled = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = guiParent
+Log.info("Boot", "screenGui created, parent=%s", tostring(screenGui.Parent))
+
+local main = Instance.new("Frame")
+main.Name = "SPECTRE_Main"
+main.Size = UDim2.new(0, 310, 0, 660)
+main.Position = UDim2.new(0, 20, 0.5, -330)
+main.BackgroundColor3 = Color3.fromRGB(22, 18, 32)
+main.BorderSizePixel = 0
+main.Active = true
+main.Draggable = true
+main.Visible = true
+main.Parent = screenGui
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 12)
+
+local restoreBtn = Instance.new("TextButton")
+restoreBtn.Size = UDim2.new(0, 52, 0, 52)
+restoreBtn.Position = UDim2.new(0, 20, 0.5, -26)
+restoreBtn.BackgroundColor3 = Color3.fromRGB(30, 20, 45)
+restoreBtn.Text = "S"
+restoreBtn.TextColor3 = Color3.fromRGB(220, 180, 255)
+restoreBtn.Font = Enum.Font.GothamBold
+restoreBtn.TextSize = 22
+restoreBtn.Visible = false
+restoreBtn.Parent = screenGui
+Instance.new("UICorner", restoreBtn).CornerRadius = UDim.new(0, 10)
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 52)
+header.BackgroundColor3 = Color3.fromRGB(40, 28, 65)
+header.BorderSizePixel = 0
+header.Parent = main
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 12)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -90, 0, 20)
+title.Position = UDim2.new(0, 14, 0, 8)
+title.BackgroundTransparency = 1
+title.Text = "SPECTRE v3.1"
+title.TextColor3 = Color3.fromRGB(220, 180, 255)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 17
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = header
+
+local sub = Instance.new("TextLabel")
+sub.Size = UDim2.new(1, -90, 0, 12)
+sub.Position = UDim2.new(0, 14, 0, 30)
+sub.BackgroundTransparency = 1
+sub.Text = "OMNI — FIXED"
+sub.TextColor3 = Color3.fromRGB(200, 160, 80)
+sub.Font = Enum.Font.Gotham
+sub.TextSize = 10
+sub.TextXAlignment = Enum.TextXAlignment.Left
+sub.Parent = header
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.new(0, 26, 0, 26)
+minBtn.Position = UDim2.new(1, -34, 0, 13)
+minBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 100)
+minBtn.Text = "–"
+minBtn.TextColor3 = Color3.new(1,1,1)
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 18
+minBtn.BorderSizePixel = 0
+minBtn.Parent = header
+Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 6)
+
+local scroll = Instance.new("ScrollingFrame")
+scroll.Size = UDim2.new(1, 0, 1, -60)
+scroll.Position = UDim2.new(0, 0, 0, 56)
+scroll.BackgroundTransparency = 1
+scroll.BorderSizePixel = 0
+scroll.ScrollBarThickness = 3
+scroll.ScrollBarImageColor3 = Color3.fromRGB(120, 80, 180)
+scroll.CanvasSize = UDim2.new(0, 0, 0, 900)
+scroll.Parent = main
+
+Log.info("Boot", "GUI shell ready")
+
+--══════════════ CORE MODULES ══════════════
+local Math3D = {}
+function Math3D.clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
+function Math3D.horizontal(v) return Vector3.new(v.X, 0, v.Z) end
+function Math3D.perpendicularHorizontal(v)
+    local h = Math3D.horizontal(v)
+    if h.Magnitude < 1e-4 then return Vector3.new(1,0,0) end
+    h = h.Unit
+    return Vector3.new(-h.Z, 0, h.X)
+end
+function Math3D.jitter(base, pct) return base * (1 - pct + math.random() * pct * 2) end
+
+local Physics = {}
+function Physics.predictClosestApproach(P, p0, v0, a, maxT, step)
+    a = a or Vector3.new()
+    maxT = tonumber(maxT) or 1.0
+    step = tonumber(step) or 0.05
+    if maxT ~= maxT or maxT == math.huge or maxT == -math.huge then
+        maxT = 1.0
+    end
+    if step ~= step or step <= 0 or step == math.huge then
+        step = 0.05
+    end
+    maxT = math.max(0, maxT)
+    local bestT, bestD, bestPt = nil, math.huge, nil
+    local t = 0
+    while t <= maxT + 1e-6 do
+        local pt = p0 + v0 * t + a * (0.5 * t * t)
+        local d = (pt - P).Magnitude
+        if d < bestD then bestD, bestT, bestPt = d, t, pt end
+        t += step
+    end
+    if bestT then
+        local lo, hi, fine = math.max(0, bestT - step), math.min(maxT, bestT + step), math.max(step / 10, 1e-4)
+        local t2 = lo
+        while t2 <= hi + 1e-6 do
+            local pt = p0 + v0 * t2 + a * (0.5 * t2 * t2)
+            local d = (pt - P).Magnitude
+            if d < bestD then bestD, bestT, bestPt = d, t2, pt end
+            t2 += fine
+        end
+    end
+    return bestT or 0, bestD, bestPt or p0
+end
+function Physics.computeEscapeVector(relVel, preferred)
+    local perp = Math3D.perpendicularHorizontal(relVel)
+    if preferred and preferred.Magnitude > 1e-4 and perp:Dot(preferred) < 0 then perp = -perp end
+    return perp
+end
+function Physics.threatScore(speed, tHit, maxT, minReact)
+    local sev = Math3D.clamp(speed / 100, 0, 1)
+    local imm = 1 - Math3D.clamp(tHit / math.max(maxT, 1e-3), 0, 1)
+    local rch = (tHit >= (minReact or 0.1)) and 0.2 or 0.0
+    return sev * 0.4 + imm * 0.4 + rch
+end
+
+local EventBus = {}
+do
+    local l = {}
+
+    function EventBus.on(evt, fn)
+        assert(type(fn) == "function", "EventBus listener must be a function")
+        l[evt] = l[evt] or {}
+        local entry = { callback = fn, active = true }
+        table.insert(l[evt], entry)
+
+        return function()
+            entry.active = false
+        end
+    end
+
+    function EventBus.emit(evt, ...)
+        local listeners = l[evt]
+        if not listeners or #listeners == 0 then return end
+
+        local snapshot = table.clone(listeners)
+        for _, entry in ipairs(snapshot) do
+            if entry.active then
+                local ok, err = pcall(entry.callback, ...)
+                if not ok then
+                    Log.error("Bus", "%s: %s", tostring(evt), tostring(err))
+                end
+            end
+        end
+
+        local write = 1
+        for read = 1, #listeners do
+            local entry = listeners[read]
+            if entry.active then
+                listeners[write] = entry
+                write += 1
+            end
+        end
+        for i = #listeners, write, -1 do
+            listeners[i] = nil
+        end
+    end
+end
+
+local FSM = {}
+function FSM.new(cfg)
+    assert(type(cfg) == "table", "FSM config must be a table")
+    assert(type(cfg.states) == "table", "FSM states are missing")
+    assert(type(cfg.transitions) == "table", "FSM transitions are missing")
+    assert(cfg.states[cfg.initial] ~= nil, "FSM initial state does not exist")
+
+    local self = { _states = cfg.states, _trans = cfg.transitions, _cur = cfg.initial, _data = cfg.data or {} }
+    local function runCallback(label, stateName, callback, ...)
+        if not callback then return true end
+        local ok, err = pcall(callback, ...)
+        if not ok then
+            Log.error("FSM", "%s [%s]: %s", label, tostring(stateName), tostring(err))
+        end
+        return ok
+    end
+
+    function self:getCurrent() return self._cur end
+    function self:getData() return self._data end
+    function self:transition(evt)
+        local currentTransitions = self._trans[self._cur]
+        local to = currentTransitions and currentTransitions[evt]
+        if not to then return false end
+        if not self._states[to] then
+            Log.error("FSM", "transition target does not exist: %s", tostring(to))
+            return false
+        end
+        local oldStateName = self._cur
+        local old = self._states[oldStateName]
+        if old and not runCallback("onExit", oldStateName, old.onExit, self._data) then
+            return false
+        end
+        self._cur = to
+        local new = self._states[to]
+        if new then runCallback("onEnter", to, new.onEnter, self._data) end
+        EventBus.emit("fsm:changed", to)
+        return true
+    end
+    function self:update(dt)
+        dt = tonumber(dt)
+        if not dt or dt ~= dt or dt == math.huge or dt == -math.huge or dt < 0 then
+            return false
+        end
+        local stateName = self._cur
+        local st = self._states[stateName]
+        if st and st.onUpdate then
+            return runCallback("onUpdate", stateName, st.onUpdate, self._data, dt)
+        end
+        return true
+    end
+    return self
+end
+
+--══════════════ DETECTION ══════════════
+local Detection = {}
+do
+    local St = { active = false, running = false, threatCount = 0, seen = {} }
+    local SEEN_TTL = 1.5
+    local OP = OverlapParams.new()
+    OP.FilterType = Enum.RaycastFilterType.Exclude
+    OP.MaxParts = 100
+
+    local function pruneSeen(now)
+        for part, exp in pairs(St.seen) do
+            if typeof(part) ~= "Instance" or not part.Parent or now >= exp then
+                St.seen[part] = nil
+            end
+        end
+    end
+
+    local function scanThreats()
+        local char = LP.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not hrp then return {} end
+        local myPos = hrp.Position
+        OP.FilterDescendantsInstances = { char }
+        local parts = Workspace:GetPartBoundsInRadius(myPos, CFG.scanRadius, OP)
+        if not parts then return {} end
+        local threats = {}
+        for _, part in ipairs(parts) do
+            if part:IsA("BasePart") and not part.Anchored then
+                local pv = part.AssemblyLinearVelocity
+                if pv.Magnitude >= CFG.minSpeed then
+                    local toMe = myPos - part.Position
+                    if toMe.Magnitude >= 0.5 and pv.Unit:Dot(toMe.Unit) >= 0.3 then
+                        local tHit, minD, closest = Physics.predictClosestApproach(
+                            myPos, part.Position, pv, Vector3.new(), CFG.maxPredict, 0.05)
+                        if minD <= 6 then
+                            local score = Physics.threatScore(pv.Magnitude, tHit, CFG.maxPredict, 0.12)
+                            if score >= CFG.monitorThreshold then
+                                table.insert(threats, {
+                                    part = part, velocity = pv, timeToHit = tHit,
+                                    minDist = minD, closestPoint = closest,
+                                    score = score, source = "velocity",
+                                })
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        table.sort(threats, function(a,b) return a.score > b.score end)
+        return threats
+    end
+
+    local function loop()
+        while St.running do
+            task.wait(CFG.scanInterval)
+            if St.active then
+                local ok, threats = pcall(scanThreats)
+                if not ok then
+                    Log.error("Detection", "scanThreats: %s", tostring(threats))
+                elseif type(threats) == "table" then
+                    local now = os.clock()
+                    pruneSeen(now)
+                    for _, threat in ipairs(threats) do
+                        local p = threat.part
+                        if p and not St.seen[p] then
+                            St.threatCount += 1
+                        end
+                        if p then
+                            St.seen[p] = now + SEEN_TTL
+                        end
+                        EventBus.emit("threat:velocity", threat)
+                    end
+                end
+            end
+        end
+    end
+
+    function Detection.start()
+        if St.running then return true end
+        St.running = true
+        task.spawn(loop)
+        return true
+    end
+    function Detection.stop()
+        St.running = false
+        St.active = false
+    end
+    function Detection.setActive(v) St.active = (v == true) end
+    function Detection.isActive() return St.active end
+    function Detection.stats() return { threats = St.threatCount, active = St.active } end
+end
+
+--══════════════ DODGE ENGINE ══════════════
+local DodgeEngine = {}
+do
+    local St = { count = 0, fail = 0, lastTime = 0, cooldownUntil = 0, lastDir = nil, fsm = nil, activeTween = nil, running = false, loopActive = false }
+    local function getHRP() return LP.Character and LP.Character:FindFirstChild("HumanoidRootPart") end
+
+    local function computeEscape(threat, hrp)
+        local relVel = threat.velocity
+        local escape
+        if CFG.dodgeStyle == "BACKSTEP" then
+            local away = Math3D.horizontal(hrp.Position - threat.part.Position)
+            escape = away.Magnitude > 0.1 and away.Unit or Vector3.new(1,0,0)
+        else
+            local pref = Math3D.horizontal(threat.closestPoint - hrp.Position)
+            escape = Physics.computeEscapeVector(relVel, pref)
+        end
+        if St.lastDir and escape:Dot(St.lastDir) > 0.9 then
+            escape = Vector3.new(-escape.Z, 0, escape.X)
+        end
+        return escape
+    end
+
+    local function executeDodge(threat)
+        local hrp = getHRP()
+        if not hrp then
+            St.fail += 1
+            Log.warn("Dodge", "HumanoidRootPart tidak tersedia")
+            return false
+        end
+        if not threat or not threat.part or not threat.part.Parent then
+            St.fail += 1
+            Log.warn("Dodge", "data ancaman tidak valid")
+            return false
+        end
+
+        local cd = Math3D.jitter(CFG.baseCooldown, CFG.cooldownJitter)
+        if tick() - St.lastTime < cd then return false end
+
+        if (CFG.hesitateChance or 0) > 0 and math.random() < CFG.hesitateChance then
+            task.wait(CFG.hesitateDelay or 0.05)
+            hrp = getHRP()
+            if not hrp or not threat.part or not threat.part.Parent then
+                return false
+            end
+        end
+
+        local createOK, tw, escape = pcall(function()
+            local direction = computeEscape(threat, hrp)
+            local dist = Math3D.jitter(CFG.baseDistance, CFG.distanceJitter)
+            local rot = hrp.CFrame.Rotation
+            local target = hrp.Position + direction * dist
+            local tween = TweenService:Create(hrp,
+                TweenInfo.new(CFG.baseDuration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+                { CFrame = CFrame.new(target) * rot })
+            return tween, direction
+        end)
+        if not createOK then
+            St.fail += 1
+            Log.error("Dodge", "Tween creation failed: %s", tostring(tw))
+            return false
+        end
+        if not tw or not escape then
+            St.fail += 1
+            Log.error("Dodge", "Tween creation returned incomplete data")
+            return false
+        end
+
+        if St.activeTween then
+            pcall(function() St.activeTween:Cancel() end)
+        end
+        local playOK, playError = pcall(function() tw:Play() end)
+        if not playOK then
+            St.fail += 1
+            St.activeTween = nil
+            Log.error("Dodge", "Tween playback failed: %s", tostring(playError))
+            return false
+        end
+
+        St.activeTween = tw
+        St.lastTime = tick()
+        St.cooldownUntil = St.lastTime + cd
+        St.lastDir = escape
+        St.count += 1
+        return true
+    end
+
+    local function buildFSM()
+        return FSM.new({
+            initial = "IDLE",
+            states = {
+                IDLE = {},
+                EVALUATING = {
+                    onEnter = function(d) d.evalStart = tick() end,
+                    onUpdate = function(d)
+                        local t = d.pending
+                        if not t then St.fsm:transition("clear"); return end
+                        if t.score >= CFG.dodgeThreshold then
+                            if executeDodge(t) then
+                                St.fsm:transition("dodge")
+                            else
+                                St.fsm:transition("clear")
+                            end
+                        elseif t.score < CFG.monitorThreshold then
+                            St.fsm:transition("clear")
+                        elseif tick() - d.evalStart > 0.15 then
+                            St.fsm:transition("clear")
+                        end
+                    end,
+                },
+                DODGING = {
+                    onEnter = function(d)
+                        d.doneAt = tick() + CFG.baseDuration + 0.05
+                    end,
+                    onUpdate = function(d)
+                        if d.doneAt and tick() >= d.doneAt then
+                            St.fsm:transition("recover")
+                        end
+                    end,
+                },
+                RECOVERING = {
+                    onUpdate = function()
+                        if tick() >= St.cooldownUntil then
+                            St.fsm:transition("ready")
+                        end
+                    end,
+                },
+                LOCKED = {
+                    onEnter = function(d)
+                        d.pending = nil
+                        if St.activeTween then
+                            pcall(function() St.activeTween:Cancel() end)
+                            St.activeTween = nil
+                        end
+                    end,
+                },
+            },
+            transitions = {
+                IDLE = { threat = "EVALUATING", lock = "LOCKED" },
+                EVALUATING = { dodge = "DODGING", clear = "IDLE", lock = "LOCKED" },
+                DODGING = { recover = "RECOVERING", lock = "LOCKED" },
+                RECOVERING = { ready = "IDLE", lock = "LOCKED" },
+                LOCKED = { unlock = "IDLE" },
+            },
+        })
+    end
+
+    local function consume(t)
+        if not St.running or not St.fsm or St.fsm:getCurrent() ~= "IDLE" then return end
+        if not t or t.score < CFG.monitorThreshold then return end
+        St.fsm:getData().pending = t
+        St.fsm:transition("threat")
+    end
+
+    local function ensureLoop()
+        if St.loopActive then return end
+        St.loopActive = true
+        task.spawn(function()
+            while St.running do
+                local dt = task.wait(0.02)
+                if not St.running then break end
+                local ok, err = pcall(function()
+                    if St.fsm then St.fsm:update(dt) end
+                end)
+                if not ok then Log.error("Dodge", "FSM loop: %s", tostring(err)) end
+            end
+            St.loopActive = false
+        end)
+    end
+
+    function DodgeEngine.init()
+        St.running = true
+        if not St.fsm then
+            St.fsm = buildFSM()
+            EventBus.on("threat:velocity", consume)
+            trackConn(LP.CharacterRemoving:Connect(function()
+                if St.fsm and St.fsm:getCurrent() ~= "LOCKED" then St.fsm:transition("lock") end
+                if St.activeTween then pcall(function() St.activeTween:Cancel() end) end
+                St.activeTween = nil
+            end))
+            trackConn(LP.CharacterAdded:Connect(function()
+                task.wait(0.5)
+                if St.running and St.fsm and St.fsm:getCurrent() == "LOCKED" then St.fsm:transition("unlock") end
+            end))
+        elseif St.fsm:getCurrent() == "LOCKED" and LP.Character then
+            St.fsm:transition("unlock")
+        end
+        ensureLoop()
+        return true
+    end
+    function DodgeEngine.stop()
+        St.running = false
+        if St.activeTween then
+            pcall(function() St.activeTween:Cancel() end)
+            St.activeTween = nil
+        end
+    end
+    function DodgeEngine.stats() return { count = St.count, fail = St.fail, state = St.fsm and St.fsm:getCurrent() or "?" } end
+end
+
+--══════════════ CANQUERY SHIELD ══════════════
+local CanQueryShield = {}
+do
+    local St = { active = false, blockedByGame = false, orig = {}, repairs = 0 }
+
+    local function probeGameAccess()
+        local char = LP.Character
+        if not char then return true end
+        local anyPart
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                anyPart = part
+                break
+            end
+        end
+        if not anyPart then return true end
+        local ok = pcall(function()
+            local prev = anyPart.CanQuery
+            anyPart.CanQuery = false
+            anyPart.CanQuery = prev
+        end)
+        return ok
+    end
+
+    local function shieldChar(char)
+        if not char then return true end
+        local anyFailed = false
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                if St.orig[part] == nil then
+                    local okRead, val = pcall(function() return part.CanQuery end)
+                    if okRead then St.orig[part] = val end
+                end
+                local okSet = pcall(function() part.CanQuery = false end)
+                if not okSet then
+                    anyFailed = true
+                else
+                    local okChk, cur = pcall(function() return part.CanQuery end)
+                    if okChk and cur ~= false then
+                        anyFailed = true
+                    end
+                end
+            end
+        end
+        return not anyFailed
+    end
+
+    local function unshieldAll()
+        for part, o in pairs(St.orig) do
+            if typeof(part) == "Instance" and part.Parent then
+                pcall(function() part.CanQuery = o end)
+            end
+        end
+        St.orig = {}
+    end
+
+    function CanQueryShield.enable()
+        if St.blockedByGame then return false end
+        if not probeGameAccess() then
+            St.blockedByGame = true
+            St.active = false
+            Log.warn("Shield", "CanQuery ditolak oleh game")
+            return false
+        end
+        if not St.active then
+            St.active = true
+            local okApply = shieldChar(LP.Character)
+            if not okApply and LP.Character then
+                St.blockedByGame = true
+                St.active = false
+                unshieldAll()
+                Log.warn("Shield", "Gagal menerapkan CanQuery pada karakter")
+                return false
+            end
+        end
+        return true
+    end
+
+    function CanQueryShield.disable()
+        if St.active then St.active = false; unshieldAll() end
+    end
+    function CanQueryShield.isActive() return St.active end
+    function CanQueryShield.isBlocked() return St.blockedByGame end
+
+    function CanQueryShield.healthCheck()
+        if not St.active or St.blockedByGame then return true end
+        local char = LP.Character
+        if not char then return true end
+        local broken = 0
+        for part, origVal in pairs(St.orig) do
+            if typeof(part) ~= "Instance" or not part.Parent then
+                St.orig[part] = nil
+            elseif part:IsDescendantOf(char) and origVal == true then
+                local ok, cur = pcall(function() return part.CanQuery end)
+                if ok and cur ~= false then broken += 1 end
+            end
+        end
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") and St.orig[p] == nil then
+                local okRead, val = pcall(function() return p.CanQuery end)
+                if okRead then
+                    St.orig[p] = val
+                    if val ~= false then broken += 1 end
+                end
+            end
+        end
+        if broken > 0 then
+            St.repairs += 1
+            if not shieldChar(char) then
+                St.blockedByGame = true
+                St.active = false
+                unshieldAll()
+                Log.warn("Shield", "CanQuery diblokir game saat healthCheck")
+            end
+            return false
+        end
+        return true
+    end
+
+    function CanQueryShield.stats()
+        return { active = St.active, repairs = St.repairs, blocked = St.blockedByGame }
+    end
+
+    trackConn(LP.CharacterAdded:Connect(function(c)
+        task.wait(0.3)
+        if St.active and not St.blockedByGame then shieldChar(c) end
+    end))
+end
+
+--══════════════ RAYCAST SPOOFER (DIPERTAHANKAN TANPA PERUBAHAN) ══════════════
+local RaycastSpoofer = {}
+do
+    local St = { active = false, orig = nil, blocked = 0, reinstalls = 0 }
+
+    local hookAvail = false
+    do
+        local ok = pcall(function()
+            if hookfunction == nil then error("nil") end
+            local f = function() return 1 end
+            local o = hookfunction(f, function() return 2 end)
+            hookfunction(f, o)
+            hookAvail = true
+        end)
+        if not ok then Log.warn("Spoofer", "hookfunction unavailable") end
+    end
+    St.avail = hookAvail
+
+    function RaycastSpoofer.enable()
+        if St.active then return true end
+        if not hookAvail then return false end
+        local ok = pcall(function()
+            St.orig = hookfunction(Workspace.Raycast, function(self, origin, direction, params, ...)
+                local original = St.orig
+                if type(original) ~= "function" then return nil end
+                local result = original(self, origin, direction, params, ...)
+                if CanQueryShield.isActive() and result and result.Instance then
+                    local m = result.Instance:FindFirstAncestorOfClass("Model")
+                    if m == LP.Character then St.blocked += 1; return nil end
+                end
+                return result
+            end)
+        end)
+        if not ok then return false end
+        St.active = true
+        return true
+    end
+    function RaycastSpoofer.disable()
+        if St.active and St.orig and hookAvail then
+            pcall(function() hookfunction(Workspace.Raycast, St.orig) end)
+        end
+        St.active = false; St.orig = nil
+    end
+    function RaycastSpoofer.isActive() return St.active end
+    function RaycastSpoofer.healthCheck()
+        if not St.active then return true end
+        if Workspace.Raycast ~= St.orig then
+            St.reinstalls += 1; St.active = false
+            RaycastSpoofer.enable(); return false
+        end
+        return true
+    end
+    function RaycastSpoofer.stats() return { active = St.active, blocked = St.blocked, avail = St.avail } end
+end
+
+--══════════════ HITBOX EXPANDER (TIDAK HILANG SAAT MATI) ══════════════
+local HitboxExpander = {}
+do
+    local St = { active = false, includeSelf = true, managed = {}, repairs = 0 }
+
+    local function applyStyle(hrp)
+        hrp.Size = Vector3.new(CFG.hitboxSize, CFG.hitboxSize, CFG.hitboxSize)
+        hrp.Transparency = 0.6
+        hrp.Color = CFG.hitboxColor
+        hrp.Material = Enum.Material.Neon
+        hrp.CanCollide = false
+    end
+
+    local function expand(char)
+        if not char or not char.Parent then return end
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if not hrp or not hrp:IsA("BasePart") then return end
+        if not St.managed[char] then
+            St.managed[char] = {
+                origSize = hrp.Size,
+                origCC = hrp.CanCollide,
+                origTransparency = hrp.Transparency,
+                origColor = hrp.Color,
+                origMaterial = hrp.Material,
+            }
+        end
+        pcall(function() applyStyle(hrp) end)
+    end
+
+    local function reset(char)
+        local d = St.managed[char]
+        if not d then return end
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if hrp and hrp:IsA("BasePart") then
+            pcall(function()
+                hrp.Size = d.origSize
+                hrp.Transparency = d.origTransparency
+                hrp.Color = d.origColor
+                hrp.Material = d.origMaterial
+                hrp.CanCollide = d.origCC
+            end)
+        end
+        St.managed[char] = nil
+    end
+
+    function HitboxExpander.enable()
+        St.active = true
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p == LP and not St.includeSelf then continue end
+            if p.Character then expand(p.Character) end
+        end
+    end
+
+    function HitboxExpander.disable()
+        St.active = false
+        local managedChars = {}
+        for char in pairs(St.managed) do
+            managedChars[#managedChars + 1] = char
+        end
+        for _, char in ipairs(managedChars) do reset(char) end
+    end
+
+    function HitboxExpander.isActive() return St.active end
+
+    function HitboxExpander.setIncludeSelf(v)
+        St.includeSelf = v
+        if not St.active then return end
+        if not v and LP.Character then
+            reset(LP.Character)
+        elseif v and LP.Character then
+            expand(LP.Character)
+        end
+    end
+
+    function HitboxExpander.setSize(v)
+        CFG.hitboxSize = v
+        if not St.active then return end
+        for char, _ in pairs(St.managed) do
+            local hrp = char and char.Parent and char:FindFirstChild("HumanoidRootPart")
+            if hrp and hrp:IsA("BasePart") then
+                pcall(function()
+                    hrp.Size = Vector3.new(CFG.hitboxSize, CFG.hitboxSize, CFG.hitboxSize)
+                end)
+            end
+        end
+    end
+
+    function HitboxExpander.healthCheck()
+        if not St.active then return true end
+        local broken = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p == LP and not St.includeSelf then continue end
+            local char = p.Character
+            local hrp = char and char.Parent and char:FindFirstChild("HumanoidRootPart")
+            if hrp and hrp:IsA("BasePart") then
+                if not St.managed[char] or hrp.Size.X < CFG.hitboxSize - 1 then
+                    expand(char)
+                    broken += 1
+                end
+            end
+        end
+        if broken > 0 then St.repairs += 1 end
+        return broken == 0
+    end
+
+    function HitboxExpander.stats() return { active = St.active, size = CFG.hitboxSize, repairs = St.repairs } end
+
+    -- Saat karakter baru muncul (setelah mati/respawn), hitbox langsung dipasang ulang tanpa mematikan toggle
+    trackConn(LP.CharacterAdded:Connect(function(c)
+        task.wait(0.3)
+        if St.active and St.includeSelf then expand(c) end
+    end))
+    trackConn(Players.PlayerAdded:Connect(function(p)
+        trackConn(p.CharacterAdded:Connect(function(c)
+            task.wait(0.3)
+            if St.active then expand(c) end
+        end))
+    end))
+end
+
+--══════════════ QUERY AMPLIFIER ══════════════
+local QueryAmplifier = {}
+do
+    local St = { active = false, blockedByGame = false, repairs = 0 }
+
+    local function apply(char, on)
+        if not char or not char.Parent then return true end
+        local existing = char:FindFirstChild("SPECTRE_QueryBox")
+        if existing and not existing:IsA("BasePart") then
+            pcall(function() existing:Destroy() end)
+            existing = nil
+        end
+        if on then
+            if existing then
+                local okMod = pcall(function()
+                    existing.Transparency = CFG.queryVisible and 0.7 or 1
+                    existing.Size = Vector3.new(CFG.queryBoxSize, CFG.queryBoxSize, CFG.queryBoxSize)
+                end)
+                return okMod
+            end
+            local hrp = char:FindFirstChild("HumanoidRootPart")
+            if not hrp then return true end
+            local okCreate, err = pcall(function()
+                local box = Instance.new("Part")
+                box.Name = "SPECTRE_QueryBox"
+                box.Size = Vector3.new(CFG.queryBoxSize, CFG.queryBoxSize, CFG.queryBoxSize)
+                box.Transparency = CFG.queryVisible and 0.7 or 1
+                box.Color = CFG.queryColor
+                box.Material = Enum.Material.Neon
+                box.CanCollide = false
+                box.CanQuery = true
+                box.CanTouch = false
+                box.Massless = true
+                box.CFrame = hrp.CFrame
+                box.Parent = char
+                local w = Instance.new("WeldConstraint")
+                w.Part0 = hrp; w.Part1 = box; w.Parent = box
+            end)
+            if not okCreate then
+                Log.warn("QueryAmp", "Gagal membuat QueryBox: %s", tostring(err))
+                return false
+            end
+            return true
+        else
+            if existing then pcall(function() existing:Destroy() end) end
+            return true
+        end
+    end
+
+    function QueryAmplifier.enable()
+        if St.blockedByGame then return false end
+        St.active = true
+        local anyBlocked = false
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LP and p.Character then
+                if not apply(p.Character, true) then
+                    anyBlocked = true
+                end
+            end
+        end
+        if anyBlocked then
+            St.blockedByGame = true
+            St.active = false
+            QueryAmplifier.disable()
+            return false
+        end
+        return true
+    end
+
+    function QueryAmplifier.disable()
+        St.active = false
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p.Character then apply(p.Character, false) end
+        end
+    end
+
+    function QueryAmplifier.refresh()
+        if St.active and not St.blockedByGame then
+            QueryAmplifier.disable()
+            QueryAmplifier.enable()
+        end
+    end
+
+    function QueryAmplifier.isActive() return St.active end
+    function QueryAmplifier.isBlocked() return St.blockedByGame end
+    function QueryAmplifier.setSize(v) CFG.queryBoxSize = v; QueryAmplifier.refresh() end
+    function QueryAmplifier.setVisual(v) CFG.queryVisible = v; QueryAmplifier.refresh() end
+
+    function QueryAmplifier.healthCheck()
+        if not St.active or St.blockedByGame then return true end
+        local broken = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LP and p.Character and not p.Character:FindFirstChild("SPECTRE_QueryBox") then
+                if not apply(p.Character, true) then
+                    St.blockedByGame = true
+                    St.active = false
+                    QueryAmplifier.disable()
+                    return false
+                end
+                broken += 1
+            end
+        end
+        if broken > 0 then St.repairs += 1 end
+        return broken == 0
+    end
+
+    function QueryAmplifier.stats()
+        return { active = St.active, size = CFG.queryBoxSize, repairs = St.repairs, blocked = St.blockedByGame }
+    end
+
+    trackConn(Players.PlayerAdded:Connect(function(p)
+        trackConn(p.CharacterAdded:Connect(function(c)
+            task.wait(0.3)
+            if St.active and not St.blockedByGame and p ~= LP then apply(c, true) end
+        end))
+    end))
+end
+
+--══════════════ WATCHDOG ══════════════
+local Watchdog = {}
+do
+    local St = { running = false, repairs = 0 }
+    function Watchdog.start()
+        if St.running then return true end
+        St.running = true
+        task.spawn(function()
+            while St.running do
+                task.wait(2.0)
+                if not St.running then break end
+                local checks = {
+                    { "CanQueryShield", CanQueryShield.healthCheck },
+                    { "RaycastSpoofer", RaycastSpoofer.healthCheck },
+                    { "HitboxExpander", HitboxExpander.healthCheck },
+                    { "QueryAmplifier", QueryAmplifier.healthCheck },
+                }
+                local allOK = true
+                for _, item in ipairs(checks) do
+                    local ok, result = pcall(item[2])
+                    if not ok then
+                        allOK = false
+                        Log.error("Watchdog", "%s: %s", item[1], tostring(result))
+                    elseif result == false then
+                        allOK = false
+                    end
+                end
+                if not allOK then St.repairs += 1 end
+            end
+        end)
+        return true
+    end
+    function Watchdog.stop()
+        St.running = false
+    end
+    function Watchdog.stats() return { running = St.running, repairs = St.repairs } end
+end
+
+--══════════════ UI CONTENT (dengan error-tolerant) ══════════════
+local function sectionLbl(text, y)
+    local l = Instance.new("TextLabel")
+    l.Size = UDim2.new(0.9, 0, 0, 16)
+    l.Position = UDim2.new(0.05, 0, 0, y)
+    l.BackgroundTransparency = 1
+    l.Text = "▸ " .. text
+    l.TextColor3 = Color3.fromRGB(180, 140, 220)
+    l.Font = Enum.Font.GothamBold
+    l.TextSize = 11
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    l.Parent = scroll
+end
+local function makeBtn(text, y, h, color)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(0.9, 0, 0, h or 28)
+    b.Position = UDim2.new(0.05, 0, 0, y)
+    b.BackgroundColor3 = color or Color3.fromRGB(45, 38, 60)
+    b.Text = text
+    b.TextColor3 = Color3.fromRGB(240, 230, 255)
+    b.Font = Enum.Font.Gotham
+    b.TextSize = 12
+    b.BorderSizePixel = 0
+    b.Parent = scroll
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+    return b
+end
+
+-- HITBOX section
+sectionLbl("HITBOX EXPANDER", 4)
+local hbToggle = makeBtn("⬤ Hitbox: OFF", 24, 28, Color3.fromRGB(140, 40, 40))
+local sizeRow = Instance.new("Frame")
+sizeRow.Size = UDim2.new(0.9, 0, 0, 26)
+sizeRow.Position = UDim2.new(0.05, 0, 0, 58)
+sizeRow.BackgroundTransparency = 1
+sizeRow.Parent = scroll
+local sizeLbl = Instance.new("TextLabel")
+sizeLbl.Size = UDim2.new(0.55, 0, 1, 0)
+sizeLbl.BackgroundTransparency = 1
+sizeLbl.Text = "Size: " .. CFG.hitboxSize
+sizeLbl.TextColor3 = Color3.fromRGB(200, 190, 220)
+sizeLbl.Font = Enum.Font.Gotham
+sizeLbl.TextSize = 12
+sizeLbl.TextXAlignment = Enum.TextXAlignment.Left
+sizeLbl.Parent = sizeRow
+local hbMinus = Instance.new("TextButton")
+hbMinus.Size = UDim2.new(0.2, 0, 1, 0)
+hbMinus.Position = UDim2.new(0.58, 0, 0, 0)
+hbMinus.BackgroundColor3 = Color3.fromRGB(60, 50, 80)
+hbMinus.Text = "−"
+hbMinus.TextColor3 = Color3.new(1,1,1)
+hbMinus.Font = Enum.Font.GothamBold
+hbMinus.TextSize = 16
+hbMinus.BorderSizePixel = 0
+hbMinus.Parent = sizeRow
+Instance.new("UICorner", hbMinus).CornerRadius = UDim.new(0, 5)
+local hbPlus = Instance.new("TextButton")
+hbPlus.Size = UDim2.new(0.2, 0, 1, 0)
+hbPlus.Position = UDim2.new(0.8, 0, 0, 0)
+hbPlus.BackgroundColor3 = Color3.fromRGB(60, 50, 80)
+hbPlus.Text = "+"
+hbPlus.TextColor3 = Color3.new(1,1,1)
+hbPlus.Font = Enum.Font.GothamBold
+hbPlus.TextSize = 16
+hbPlus.BorderSizePixel = 0
+hbPlus.Parent = sizeRow
+Instance.new("UICorner", hbPlus).CornerRadius = UDim.new(0, 5)
+local includeSelf = true
+local selfBtn = makeBtn("🎯 Target: All + Self", 90, 26, Color3.fromRGB(50, 70, 110))
+
+-- DODGE section
+sectionLbl("DODGE ENGINE", 124)
+local dgToggle = makeBtn("⬤ Auto-Dodge: OFF", 144, 28, Color3.fromRGB(140, 40, 40))
+local styleBtn = makeBtn("Style: " .. CFG.dodgeStyle, 176, 24, Color3.fromRGB(70, 55, 100))
+
+-- DEFENSE section
+sectionLbl("DEFENSE", 208)
+local shToggle = makeBtn("⬤ CanQuery Shield: OFF", 228, 28, Color3.fromRGB(140, 40, 40))
+local rcToggle = makeBtn("⬤ Raycast Spoofer: OFF", 260, 28, Color3.fromRGB(140, 40, 40))
+
+-- OFFENSE section
+sectionLbl("OFFENSE", 296)
+local qaToggle = makeBtn("⬤ Query Amplifier: OFF", 316, 28, Color3.fromRGB(140, 40, 40))
+
+-- TELEMETRY
+sectionLbl("TELEMETRY", 352)
+local statsLbl = Instance.new("TextLabel")
+statsLbl.Size = UDim2.new(0.9, 0, 0, 100)
+statsLbl.Position = UDim2.new(0.05, 0, 0, 372)
+statsLbl.BackgroundColor3 = Color3.fromRGB(30, 25, 40)
+statsLbl.BorderSizePixel = 0
+statsLbl.Text = "Loading..."
+statsLbl.TextColor3 = Color3.fromRGB(200, 190, 220)
+statsLbl.Font = Enum.Font.Code
+statsLbl.TextSize = 10
+statsLbl.TextXAlignment = Enum.TextXAlignment.Left
+statsLbl.TextYAlignment = Enum.TextYAlignment.Top
+statsLbl.Parent = scroll
+Instance.new("UICorner", statsLbl).CornerRadius = UDim.new(0, 6)
+
+-- WARNA & SINKRONISASI TOMBOL AKSES TERBATAS (ABU-ABU JIKA DITOLAK GAME)
+local GREY_LOCKED = Color3.fromRGB(85, 85, 95)
+local RED_OFF     = Color3.fromRGB(140, 40, 40)
+local GREEN_ON    = Color3.fromRGB(50, 140, 60)
+
+local function syncShieldUI()
+    local ss = CanQueryShield.stats()
+    if ss.blocked then
+        shToggle.Text = "⬤ CanQuery Shield: Blocked (Game)"
+        shToggle.BackgroundColor3 = GREY_LOCKED
+        shToggle.TextColor3 = Color3.fromRGB(175, 175, 185)
+    elseif ss.active then
+        shToggle.Text = "⬤ CanQuery Shield: ON"
+        shToggle.BackgroundColor3 = GREEN_ON
+        shToggle.TextColor3 = Color3.fromRGB(240, 230, 255)
+    else
+        shToggle.Text = "⬤ CanQuery Shield: OFF"
+        shToggle.BackgroundColor3 = RED_OFF
+        shToggle.TextColor3 = Color3.fromRGB(240, 230, 255)
+    end
+end
+
+local function syncSpooferUI()
+    local rs = RaycastSpoofer.stats()
+    if not rs.avail then
+        rcToggle.Text = "⬤ Raycast Spoofer: Blocked (N/A)"
+        rcToggle.BackgroundColor3 = GREY_LOCKED
+        rcToggle.TextColor3 = Color3.fromRGB(175, 175, 185)
+    elseif rs.active then
+        rcToggle.Text = "⬤ Raycast Spoofer: ON"
+        rcToggle.BackgroundColor3 = GREEN_ON
+        rcToggle.TextColor3 = Color3.fromRGB(240, 230, 255)
+    else
+        rcToggle.Text = "⬤ Raycast Spoofer: OFF"
+        rcToggle.BackgroundColor3 = RED_OFF
+        rcToggle.TextColor3 = Color3.fromRGB(240, 230, 255)
+    end
+end
+
+local function syncQueryUI()
+    local qs = QueryAmplifier.stats()
+    if qs.blocked then
+        qaToggle.Text = "⬤ Query Amplifier: Blocked (Game)"
+        qaToggle.BackgroundColor3 = GREY_LOCKED
+        qaToggle.TextColor3 = Color3.fromRGB(175, 175, 185)
+    elseif qs.active then
+        qaToggle.Text = "⬤ Query Amplifier: ON"
+        qaToggle.BackgroundColor3 = GREEN_ON
+        qaToggle.TextColor3 = Color3.fromRGB(240, 230, 255)
+    else
+        qaToggle.Text = "⬤ Query Amplifier: OFF"
+        qaToggle.BackgroundColor3 = RED_OFF
+        qaToggle.TextColor3 = Color3.fromRGB(240, 230, 255)
+    end
+end
+
+local function syncDodgeUI()
+    local active = Detection.isActive()
+    dgToggle.Text = active and "⬤ Auto-Dodge: ON" or "⬤ Auto-Dodge: OFF"
+    dgToggle.BackgroundColor3 = active and GREEN_ON or RED_OFF
+end
+
+-- HANDLERS
+local function setMin(m)
+    main.Visible = not m
+    restoreBtn.Visible = m
+end
+
+local function toggleHitbox()
+    if HitboxExpander.isActive() then
+        HitboxExpander.disable()
+        hbToggle.Text = "⬤ Hitbox: OFF"
+        hbToggle.BackgroundColor3 = RED_OFF
+    else
+        HitboxExpander.enable()
+        hbToggle.Text = "⬤ Hitbox: ON"
+        hbToggle.BackgroundColor3 = GREEN_ON
+    end
+end
+
+local function toggleDodge()
+    local nextState = not Detection.isActive()
+    Detection.setActive(nextState)
+    syncDodgeUI()
+end
+
+local function toggleShield()
+    if CanQueryShield.isBlocked() then
+        syncShieldUI()
+        return
+    end
+    if CanQueryShield.isActive() then
+        CanQueryShield.disable()
+    else
+        CanQueryShield.enable()
+    end
+    syncShieldUI()
+end
+
+local function toggleSpoofer()
+    if not RaycastSpoofer.stats().avail then
+        syncSpooferUI()
+        return
+    end
+    if RaycastSpoofer.isActive() then
+        RaycastSpoofer.disable()
+    else
+        RaycastSpoofer.enable()
+    end
+    syncSpooferUI()
+end
+
+local function toggleQueryAmplifier()
+    if QueryAmplifier.isBlocked() then
+        syncQueryUI()
+        return
+    end
+    if QueryAmplifier.isActive() then
+        QueryAmplifier.disable()
+    else
+        QueryAmplifier.enable()
+    end
+    syncQueryUI()
+end
+
+trackConn(minBtn.MouseButton1Click:Connect(function() setMin(true) end))
+trackConn(restoreBtn.MouseButton1Click:Connect(function() setMin(false) end))
+trackConn(hbToggle.MouseButton1Click:Connect(toggleHitbox))
+
+trackConn(hbPlus.MouseButton1Click:Connect(function()
+    CFG.hitboxSize = math.min(CFG.hitboxSize + 1, 60)
+    sizeLbl.Text = "Size: " .. CFG.hitboxSize
+    if HitboxExpander.isActive() then HitboxExpander.setSize(CFG.hitboxSize) end
+end))
+trackConn(hbMinus.MouseButton1Click:Connect(function()
+    CFG.hitboxSize = math.max(CFG.hitboxSize - 1, 1)
+    sizeLbl.Text = "Size: " .. CFG.hitboxSize
+    if HitboxExpander.isActive() then HitboxExpander.setSize(CFG.hitboxSize) end
+end))
+trackConn(selfBtn.MouseButton1Click:Connect(function()
+    includeSelf = not includeSelf
+    selfBtn.Text = "🎯 Target: " .. (includeSelf and "All + Self" or "All Players")
+    HitboxExpander.setIncludeSelf(includeSelf)
+end))
+trackConn(dgToggle.MouseButton1Click:Connect(toggleDodge))
+trackConn(styleBtn.MouseButton1Click:Connect(function()
+    local modes = { "PERPENDICULAR", "BACKSTEP" }
+    local idx = 1
+    for i, m in ipairs(modes) do
+        if m == CFG.dodgeStyle then idx = i; break end
+    end
+    CFG.dodgeStyle = modes[(idx % #modes) + 1]
+    styleBtn.Text = "Style: " .. CFG.dodgeStyle
+end))
+trackConn(shToggle.MouseButton1Click:Connect(toggleShield))
+trackConn(rcToggle.MouseButton1Click:Connect(toggleSpoofer))
+trackConn(qaToggle.MouseButton1Click:Connect(toggleQueryAmplifier))
+
+trackConn(UIS.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == CFG.keyHitbox then
+        toggleHitbox()
+    elseif input.KeyCode == CFG.keyDodge then
+        toggleDodge()
+    elseif input.KeyCode == CFG.keyShield then
+        toggleShield()
+    elseif input.KeyCode == CFG.keyMinimize then
+        setMin(not main.Visible)
+    end
+end))
+
+Log.info("Boot", "UI buttons ready")
+
+local alive = true
+if type(getgenv) == "function" then
+    getgenv().SPECTRE_CLEANUP = function()
+        alive = false
+        Detection.stop()
+        DodgeEngine.stop()
+        Watchdog.stop()
+        pcall(function() HitboxExpander.disable() end)
+        pcall(function() CanQueryShield.disable() end)
+        pcall(function() RaycastSpoofer.disable() end)
+        pcall(function() QueryAmplifier.disable() end)
+        for _, conn in ipairs(Connections) do
+            pcall(function() conn:Disconnect() end)
+        end
+        table.clear(Connections)
+        if screenGui then
+            pcall(function() screenGui:Destroy() end)
+        end
+    end
+end
+
+-- Telemetry loop
+task.spawn(function()
+    while alive do
+        task.wait(0.5)
+        if not alive then break end
+        local ok, err = pcall(function()
+            syncShieldUI()
+            syncSpooferUI()
+            syncQueryUI()
+            syncDodgeUI()
+
+            local ds = DodgeEngine.stats()
+            local hs = HitboxExpander.stats()
+            local ss = CanQueryShield.stats()
+            local rs = RaycastSpoofer.stats()
+            local ws = Watchdog.stats()
+            local qs = QueryAmplifier.stats()
+            local dt = Detection.stats()
+            statsLbl.Text = string.format(
+                "Dodge: %d (fail %d)\nState: %s\nBlocked: %d  Repairs: %d\nHitbox: %s  Shield: %s\nSpoof: %s (%s)\nQuery: %s\nThreats seen: %d",
+                ds.count, ds.fail, ds.state,
+                rs.blocked, ws.repairs,
+                hs.active and "ON" or "off",
+                ss.blocked and "LOCK" or (ss.active and "ON" or "off"),
+                rs.active and "ON" or "off",
+                rs.avail and "avail" or "no hook",
+                qs.blocked and "LOCK" or (qs.active and "ON" or "off"),
+                dt.threats
+            )
+        end)
+        if not ok then
+            statsLbl.Text = "Telemetry error:\n" .. tostring(err)
+            Log.error("Telemetry", "%s", tostring(err))
+        end
+    end
+end)
+
+--══════════════ BOOT (pcall per step) ══════════════
+local function safeInit(name, fn)
+    local ok, result = pcall(fn)
+    if not ok then
+        Log.error("Boot", "✗ %s → %s", name, tostring(result))
+        return false
+    end
+    if result == false then
+        Log.warn("Boot", "⚠ %s returned false", name)
+        return false
+    end
+    Log.info("Boot", "✓ %s", name)
+    return true
+end
+
+local dodgeInitOK  = safeInit("DodgeEngine", function() return DodgeEngine.init() end)
+local detectInitOK = safeInit("Detection",   function() return Detection.start() end)
+local shieldInitOK = safeInit("Shield",      function() return CanQueryShield.enable() end)
+local spoofInitOK  = safeInit("Spoofer",     function() return RaycastSpoofer.enable() end)
+local dogInitOK    = safeInit("Watchdog",    function() return Watchdog.start() end)
+local actInitOK    = safeInit("Activate",    function()
+    if not detectInitOK then return false end
+    Detection.setActive(true)
+    return true
+end)
+
+-- Sinkronisasi status UI sesuai hasil boot
+if not actInitOK then
+    Detection.setActive(false)
+end
+syncDodgeUI()
+syncShieldUI()
+syncSpooferUI()
+syncQueryUI()
+
+Log.info("Boot", "═══ SPECTRE v3.1 ONLINE (Dodge=%s, Shield=%s, Spoof=%s, Watchdog=%s) ═══",
+    tostring(dodgeInitOK), tostring(shieldInitOK), tostring(spoofInitOK), tostring(dogInitOK))
+Log.info("Boot", "Players: %d  |  Character: %s", #Players:GetPlayers(), tostring(LP.Character ~= nil))
